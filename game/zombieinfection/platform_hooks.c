@@ -130,10 +130,6 @@ void iosrt_register_game_hooks(MachoImage *image) {
       {"__Z30SSEncDec_GetCharFromKeyByIndexi", hook_probe},
       {"_XP_API_STRNEW", hook_probe},
       {"_XP_API_PARSE_DATA", hook_probe},
-      {"__ZN22GLXPlayerSereverConfigC1EPKc", hook_ret0},
-      {"__ZN22GLXPlayerSereverConfigC2EPKc", hook_ret0},
-      {"__ZN22GLXPlayerSereverConfig19SendGetServerConfigERi", hook_ret0},
-      {"__ZN22GLXPlayerSereverConfig10LoadConfigEv", hook_ret0},
   };
 
   int nsyms = macho_symbol_count(image);
@@ -143,10 +139,19 @@ void iosrt_register_game_hooks(MachoImage *image) {
     gaddr value = 0;
     bool thumb = false;
     if (!macho_symbol_at(image, i, &name, &value, &thumb)) continue;
-    if (!thumb || !value) continue;
+    if (!value) continue;
     HleFn fn = hook_ret0;
+    bool is_special = false;
     for (size_t s = 0; s < sizeof(specials) / sizeof(specials[0]); s++)
-      if (strcmp(name, specials[s].name) == 0) fn = specials[s].fn;
+      if (strcmp(name, specials[s].name) == 0) {
+        fn = specials[s].fn;
+        is_special = true;
+        break;
+      }
+    /* Explicitly listed functions are hooked regardless of the Thumb mode bit
+     * (Thumb-2 symbols are often even-valued); everything else keeps the
+     * original filter. */
+    if (!thumb && !is_special) continue;
     /* Only the online/network layer is stubbed: everything else (XP_API file
      * helpers, SSEncDec, config paths, ...) is real game logic that the Thumb
      * interpreter executes, exactly like the Vita port runs it natively. */
