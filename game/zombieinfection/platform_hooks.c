@@ -162,7 +162,17 @@ void iosrt_register_game_hooks(MachoImage *image) {
       bool is_online = false;
       for (size_t k = 0; k < sizeof(online) / sizeof(online[0]); k++)
         if (strstr(name, online[k])) { is_online = true; break; }
-      if (!is_online) continue; /* leave the original Thumb code in place */
+      /* Constructors and destructors must run: they install the vtable and
+       * initialise the object. Stubbing them leaves half-built objects whose
+       * vtable is garbage, which crashes the first virtual call. */
+      if (strstr(name, "C1E") || strstr(name, "C2E") || strstr(name, "D0E") ||
+          strstr(name, "D1E") || strstr(name, "D2E"))
+        continue;
+      /* The Thumb layer is the vendor platform library; our Thumb-2
+       * interpreter does not cover enough of it, so every function there is
+       * replaced with a no-op and the runtime provides the behaviour the game
+       * actually needs (file/save helpers live in libc). */
+      (void)is_online;
     }
     if (fn == hook_ret0 && thumb_hooks < 40) LOGI(TAG, "stub %08x %s", value & ~1u, name);
     hle_hook(value & ~1u, fn, name);
