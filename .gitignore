@@ -1,0 +1,13 @@
+# Never commit game data
+*.ipa
+*.app/
+Payload/
+**/*.pack
+**/*.pak
+work/
+build*/
+*.nro
+*.exe
+*.log
+__pycache__/
+.venv/
