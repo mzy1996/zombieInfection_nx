@@ -27,6 +27,14 @@
 
 extern GuestMem *g_guest_mem;
 
+/* Temporary probes for the game's own helpers: log the arguments so we can
+ * see whether the archive path uses them. */
+static uint32_t hook_probe(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  LOGW(TAG, "probe called pc=%08x lr=%08x a0=%08x a1=%08x a2=%08x a3=%08x", c->r[15], c->r[14], a0,
+       a1, a2, a3);
+  return 0;
+}
+
 static uint32_t hook_ret0(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
   static int trace = -1, count;
   if (trace < 0) trace = getenv("ZI_TRACE_STUBS") ? 1 : 0;
@@ -117,6 +125,15 @@ void iosrt_register_game_hooks(MachoImage *image) {
       {"_XP_API_STRCMP", hook_strcmp},
       {"_XP_API_STRCHR", hook_strchr},
       {"_XP_API_ATOI", hook_atoi},
+      {"__Z20SSEncDec_String2BlobPc", hook_probe},
+      {"__Z23SSEncDec_ByteArray2BlobPhi", hook_probe},
+      {"__Z30SSEncDec_GetCharFromKeyByIndexi", hook_probe},
+      {"_XP_API_STRNEW", hook_probe},
+      {"_XP_API_PARSE_DATA", hook_probe},
+      {"__ZN22GLXPlayerSereverConfigC1EPKc", hook_ret0},
+      {"__ZN22GLXPlayerSereverConfigC2EPKc", hook_ret0},
+      {"__ZN22GLXPlayerSereverConfig19SendGetServerConfigERi", hook_ret0},
+      {"__ZN22GLXPlayerSereverConfig10LoadConfigEv", hook_ret0},
   };
 
   int nsyms = macho_symbol_count(image);
