@@ -106,8 +106,8 @@ int main(int argc, char **argv) {
   cfg.data_dir = NX_ROOT;
   cfg.executable = exe;
   cfg.arena_size = choose_arena();
-  cfg.width = 768;
-  cfg.height = 1024;
+  cfg.width = 1024;
+  cfg.height = 768;
   cfg.trace_boot = true;
   if (!cfg.arena_size) {
     printf("[nx] out of memory before the guest could start\n");

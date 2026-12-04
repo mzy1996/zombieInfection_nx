@@ -47,8 +47,8 @@ int main(int argc, char **argv) {
   if (frames && atoi(frames) > 0) cfg.max_frames = atoi(frames);
   const char *insns = getenv("ZI_INSNS");
   if (insns && atoi(insns) > 0) cfg.max_instructions = (uint64_t)atoll(insns);
-  cfg.width = 768;
-  cfg.height = 1024;
+  cfg.width = 1024;
+  cfg.height = 768;
   cfg.trace_boot = true;
 
   printf("[host] app=%s\n[host] exe=%s\n[host] data=%s\n", cfg.app_dir, cfg.executable, cfg.data_dir);
