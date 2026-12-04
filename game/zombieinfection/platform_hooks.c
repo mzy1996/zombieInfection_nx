@@ -111,6 +111,27 @@ static uint32_t hook_atoi(Cpu *c, uint32_t s, uint32_t a1, uint32_t a2, uint32_t
   return (uint32_t)atoi((const char *)g2h((GuestMem *)g_guest_mem, s));
 }
 
+/* Experimental code patches: the online manager's request path dereferences a
+ * half-built object (our stubs never construct it), so its callback dispatch is
+ * skipped. Enabled with ZI_PATCH_CX=1 while the port is being brought up. */
+static void apply_code_patches(MachoImage *image) {
+  extern GuestMem *g_guest_mem;
+  const char *e = getenv("ZI_PATCH_CX");
+  if (!e || !g_guest_mem) return;
+  {
+    struct { gaddr va; uint32_t insn; } patches[] = {
+        {0x1aaf20u, 0xe3a00000u}, /* mov r0, #0 */
+        {0x1aaf24u, 0xea000001u}, /* b   +8 */
+    };
+    for (size_t i = 0; i < sizeof(patches) / sizeof(patches[0]); i++) {
+      if (patches[i].va + 4 > g_guest_mem->size) continue;
+      memcpy(g_guest_mem->arena + patches[i].va, &patches[i].insn, 4);
+      LOGI(TAG, "patched %08x = %08x", patches[i].va, patches[i].insn);
+    }
+  }
+  (void)image;
+}
+
 void iosrt_register_game_hooks(MachoImage *image) {
   static const struct {
     const char *name;
@@ -132,6 +153,7 @@ void iosrt_register_game_hooks(MachoImage *image) {
       {"_XP_API_PARSE_DATA", hook_probe},
   };
 
+  apply_code_patches(image);
   int nsyms = macho_symbol_count(image);
   int thumb_hooks = 0;
   for (int i = 0; i < nsyms; i++) {
