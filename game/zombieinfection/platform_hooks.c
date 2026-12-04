@@ -148,10 +148,13 @@ void iosrt_register_game_hooks(MachoImage *image) {
         is_special = true;
         break;
       }
-    /* Explicitly listed functions are hooked regardless of the Thumb mode bit
-     * (Thumb-2 symbols are often even-valued); everything else keeps the
-     * original filter. */
-    if (!thumb && !is_special) continue;
+    /* The vendor platform library lives in 0x410000..0x440000 and is built
+     * Thumb-2 with mostly even symbol values, so the mode bit cannot be used
+     * as a filter there: every symbol in that range is replaced by a native
+     * no-op (the port has always stubbed the online SDK this way). Explicitly
+     * listed functions are hooked wherever they live. */
+    bool platform = value >= 0x410000u && value < 0x440000u;
+    if (!thumb && !is_special && !platform) continue;
     /* Only the online/network layer is stubbed: everything else (XP_API file
      * helpers, SSEncDec, config paths, ...) is real game logic that the Thumb
      * interpreter executes, exactly like the Vita port runs it natively. */
