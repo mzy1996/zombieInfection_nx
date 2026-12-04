@@ -358,3 +358,38 @@ Secondary items observed on the path:
 | `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 619 603 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
 | `build_nx/smoke.nro` | 246 867 B | platform smoke test |
 | `build_host_dev/zombie.exe` | — | boots the guest as described above |
+
+## 交接状态（round 19-20）
+
+### 已达成
+- 解释器：逐指令差分 0 偏差；本轮共修复 10+ 处语义 bug（MOVW 解码、I-bit 极性、SMULL 符号、
+  vmov dN 家族、寄存器移位 0、Thumb 32 位判定、BLX 模式、ThumbExpandImm、互跳返回、
+  PC 操作数对齐、Thumb-2 修改立即数）。
+- 资源包：确认为"头部混淆的 ZIP"，deflate 解压正常（差分 0 偏差验证）。
+- 启动链：过场（影片跳过）→ 片头 → 资源加载 → 帧循环稳定，无崩溃。
+- 显示：1024×768 横屏，能渲染出非黑内容（63% 像素非黑、7,198 色）。
+
+### 复现命令（主机侧）
+```powershell
+$env:ZI_FAST_TIME="1"; $env:ZI_PATCH_CX="1"; $env:ZI_FIX_PROJ="1"
+$env:ZI_FRAMES="400"; $env:IOSRT_DUMP_FRAMES="1"
+.\build_host_dev\zombie.exe
+# 帧在 work/hostdata/frames/*.ppm
+```
+
+### 唯一剩余渲染问题：压缩纹理解码
+- 游戏上传 ETC1(0x8C00) 与 PVRTC 4bpp/2bpp(0x8C02/0x8C03)；
+- 原始数据已验证正确：`ZI_DUMP_TEXRAW=<dir>` 转储后用
+  `python tools/tex_payload_check.py <bin>` 输出 "coherent artwork"；
+- 但 `swgl_texture.c` 的解码器把它们解成噪声（`ZI_DUMP_TEX=<dir>` 可复现）；
+- 下一步：替换 ETC1/PVRTC 解码器（参考 PVRTDecompress），用上述两个工具做回归。
+
+### 次要剩余项
+- 投影矩阵仍为临时替换（`ZI_FIX_PROJ` / `ZI_SKIP_NAN_PROJ`），根因是视锥体参数退化；
+- 音频、输入映射、存档尚未验证。
+
+### 诊断开关一览
+`ZI_FRAMES` `ZI_FAST_TIME` `ZI_PATCH_CX` `ZI_FIX_PROJ` `ZI_SKIP_NAN_PROJ`
+`ZI_TRACE_GL` `ZI_TRACE_TEX` `ZI_TRACE_FS` `ZI_TRACE_NOTIFY` `ZI_TRACE_CMP`
+`ZI_DUMP_TEX` `ZI_DUMP_TEXRAW` `ZI_DUMP_MEM` `ZI_STEP_TRACE` `ZI_WATCH_PC`
+`ZI_WATCH_WRITE` `ZI_WATCH_VAL` `ZI_PC_SAMPLE` `ZI_NAN_WATCH` `ZI_NO_FREE`
