@@ -20,13 +20,30 @@ docs/STATUS.md             boot status, known issues, evidence
 
 ## Building
 
+The runtime layer is a **pinned git submodule** (`runtime/`), so one clone and
+one command are enough — no extra step to fetch the runtime:
+
 ```sh
-git clone https://github.com/mzy1996/iOSRuntime_nx_Skill.git iosruntime_nx
-git clone https://github.com/mzy1996/zombieInfection_nx.git zombieinfection_nx
-cp -r zombieinfection_nx/game/zombieinfection iosruntime_nx/game/
-cd iosruntime_nx
-./tools/build_nx.ps1            # -> build_nx/zombieinfection.nro
-./tools/build_host_dev.ps1      # -> build_host_dev/zombie.exe (headless)
+git clone --recurse-submodules https://github.com/mzy1996/zombieInfection_nx.git
+cd zombieInfection_nx
+./build.sh          # Linux/macOS (DEVKITPRO must point at devkitPro)
+```
+
+```powershell
+git clone --recurse-submodules https://github.com/mzy1996/zombieInfection_nx.git
+cd zombieInfection_nx
+.\build.ps1         # Windows; -DevkitPro C:\devkitPro if not in the environment
+```
+
+If you forgot `--recurse-submodules`, the build script initialises the
+submodule itself. The script passes `-DIOSRT_GAME_DIR=<this repo>/game/zombieinfection`
+to the runtime, so nothing is copied into the runtime tree.
+
+Headless development build (host, no devkitPro needed):
+
+```sh
+cd runtime && ./tools/build_host_dev.ps1     # Windows
+cd runtime && ./tools/build_host_dev.sh      # POSIX (if present)
 ```
 
 ## SD card layout

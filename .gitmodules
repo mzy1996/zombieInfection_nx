@@ -1,0 +1,3 @@
+[submodule "runtime"]
+	path = runtime
+	url = https://github.com/mzy1996/iOSRuntime_nx_Skill.git
