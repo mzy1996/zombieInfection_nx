@@ -235,6 +235,9 @@ Next: find who writes that field (or which ABI/conversion produced an integer
 in a float slot). The differential harness can be pointed at the camera setup
 code once its entry point is known.
 
+**Fixed** - the field was not corrupt: the interpreter loaded the wrong 32
+bits. See the next section.
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
@@ -342,10 +345,160 @@ Secondary items observed on the path:
 * The app's own `__cxa_atexit` callbacks registered during construction are
   stored but never run (the process exits through `hle_exit`).
 
+## Black screen fixed: two VFP load bugs
+
+The NaN projection was not a guest bug. The interpreter got two load forms
+wrong, and the projection builder tripped over both.
+
+1. **`vldr`/`vstr` PC-relative literals used PC+4 instead of PC+8.** A32
+   literal addressing is instruction address + 8, but `vfp_load_store()` used
+   `c->r[15]`, which the step loop has already advanced to pc+4. Every VFP
+   literal load therefore fetched the previous word: the projection builder's
+   `vldr s16, [pc]` read `0xEAFFFFEB` (a branch instruction) where the literal
+   was 0.0, so the zero positions of the projection matrix became 1e37/NaN.
+   2660 `vldr`/`vstr` literals in this binary use that form. Fixed by passing
+   the instruction address into `vfp_load_store()` and using `pc + 8`.
+2. **Double loads converted the bit pattern numerically.** `vldr`/`vldm` of a
+   D register did `set_dv(c, vd, (double)(lo | hi << 32))`, converting the
+   64-bit *pattern* to a double (1.0 -> 4.6e18) instead of storing the raw
+   bits. Fixed by writing `c->vfp.d[reg] = lo | (hi << 32)`.
+
+Both are covered by `ZI_SELFTEST=1`, which now also executes a VFP literal load
+(with a decoy word at pc+4) and a `vpush`/`vpop` round-trip.
+
+With the fixes the presented frame is no longer black:
+
+```
+[gl] present #1 1024x768 draws=8 tris=7 tex=5 nonblack=45371/60495
+```
+
+and the title art is textured correctly (the PVRTC decode was verified against
+the reference decoder as described below). `glLoadMatrixf` no longer receives
+non-finite matrices.
+
+Also in this pass: `statusBarOrientation`, `UIViewController
+interfaceOrientation` and `UIDevice orientation` now report the app's landscape
+orientation (3, as in Info.plist) instead of 0, and `userInterfaceIdiom` reports
+iPad (1) instead of iPhone.
+
+Remaining blocker: after the three splash presents the guest jumps to 0x1000
+(`undefined ARM instruction feedface`), i.e. the already documented `drawView:`
+path that runs before the engine object is constructed.
+
+## PVRTC decoder: real block layout instead of a guess
+
+Every texture the game uploads is PVRTC 1.0 - `0x8C00` (RGB 4bpp), `0x8C02`
+(RGBA 4bpp) and `0x8C03` (RGBA 2bpp), 256x256 up to 1024x1024. The old decoder
+treated the payload as a raster grid of 4x4 blocks, took the colours from the
+wrong bits and ignored the modulation modes, so each texture decoded to noise
+(compare the `ZI_DUMP_TEX` PPMs from before the fix in `work/texdump*`).
+
+`iosruntime/src/pvrtc.c` now ports Imagination's reference decompressor:
+
+* words are stored in **Morton (twiddled) order**, not raster order (the
+  remaining bits of the larger dimension follow the interleaved ones);
+* word[1] packs colour A at bits 1..14, colour B at 16..30, the two opaque
+  flags at 15/31 and the punch-through modulation mode in bit 0;
+* a pixel's colours are bilinearly interpolated from the four words whose
+  centres surround it; the selected pair moves with the pixel's quadrant and
+  wraps at the texture edge;
+* 4bpp modulation uses {0,3,5,8} or {0,4,4,8} per word (code 2 is punch-through
+  alpha); 2bpp mode 1 stores 16 codes on the even-parity texels and rebuilds
+  the odd ones with a vertical/horizontal/4-way interpolation selected by
+  modulation bits 0 and 20, with two corner texels hard-rounded to 0/8.
+
+Verification, all nine payloads the host run uploads:
+
+| texture | format | size | result vs reference |
+|---|---|---|---|
+| title art | `8C00` 4bpp RGB | 1024x1024 | 0 / 1 048 576 pixels differ |
+| backdrop | `8C00` 4bpp RGB | 1024x1024 | 0 / 1 048 576 |
+| UI atlases | `8C02` 4bpp RGBA | 512x512, 256x256 | 0 |
+| scene textures | `8C02` 4bpp RGBA | 1024x1024 | 0 |
+| loading spinner | `8C03` 2bpp RGBA | 1024x1024 | 0 / 1 048 576 |
+
+`tools/pvrtc_check.c` decodes a dumped payload (`ZI_DUMP_TEXRAW=<dir>` writes
+the raw payloads); the reference is the `texture2ddecoder` wheel, which is a
+port of the same PVRTDecompress. A random-payload fuzz over 4bpp/2bpp and
+square/rectangular sizes (8x8 up to 256x128) also matches bit-for-bit.
+`tests/pvrtc_smoke.c` keeps two small vectors, the alpha-forced-opaque cases
+and the rejection paths in the normal host build.
+
+The texture path is now known-good.  (At the time this decoder landed the
+frame was still black because of the VFP literal-load bug described above;
+both fixes together produce the textured splash frame.)
+
+## Upright presentation: portrait drawable, rotated by the compositor
+
+Once the online-SDK crash was patched around (`ZI_PATCH_CX=1`) the game reached
+its language menu - but rotated 90 degrees.  The reference iPad screenshots in
+`iPad_Screenshot/` showed the menu must be upright in landscape.
+
+The guest's own geometry explained it: it asks for `glViewport(0, 0, 768, 1024)`
+and lays its UI out for the iPad's **native portrait drawable**; on the device
+UIKit/the compositor rotates that drawable into the landscape interface
+orientation.  Two things followed:
+
+* the host surface is now `768x1024` (`cfg.width/height` in `main_host.c` and
+  `main_nx.c`), so the whole frame is rendered instead of the top 768 rows of a
+  1024x768 buffer;
+* `IosrtConfig.present_rotate` (0/90/180/270 clockwise) rotates the drawable on
+  present, before `plat_present_rgba`.  This game needs **270 (counter-
+  clockwise)**, no flip: `present_rotate = 270` in both launchers.
+
+`platform_posix.c` used to write PPM rows bottom-up; `swgl_present` now hands
+every backend a top-down image, so the POSIX writer and `platform_host.c` both
+write rows in memory order (the Switch `blit_scaled` already did).
+
+Result: frame 27 of a 200-frame run matches `iPad_Screenshot/...IMG_0008.PNG`
+(the language list) with a mean absolute difference of **0.53/255** - i.e. the
+menu, including the CJK entries (中文 / 日本語 / 한국어), is pixel-identical to
+the iPad once JPEG noise is discounted.
+
+## Objective-C ABI: struct returns go through stret
+
+Three ABI bugs made the guest see garbage whenever UIKit handed it a struct:
+
+1. `arg_rect()` (CGRect arguments) read the words as `{w, h, x, y}`.  CGRect is
+   `{x, y, w, h}`, so every `initWithFrame:`/`setFrame:`/`setBounds:` call was
+   shifted; `setBounds:(0,0,1024,768)` only logged correctly after the fix.
+2. Struct returns were written to `r0..r3`, but this ABI returns anything
+   larger than 4 bytes through `objc_msgSend_stret` with a hidden buffer in r0.
+   `-[UIScreen bounds]` therefore returned uninitialised stack (which happened
+   to look like 768x1024) and `-[UITouch locationInView:]` returned garbage, so
+   no tap could ever hit a button.  `objc.c` now sets `g_objc_stret_call` while
+   dispatching to a host method, and `return_rect()` / `return_point()` write
+   the struct to the caller's buffer in that case.
+3. `-[NSString rangeOfString:options:]` was already handled this way; it now
+   shares the same mechanism.
+
+## Touch input: the set enumerates, the engine side is still missing
+
+With the stret fix the synthetic `locationInView:` value is correct, and the
+tap now travels all the way into `-[EAGLView touchesBegan:withEvent:]`.  Two
+more gaps surfaced on the way:
+
+* `NSSet` lacked `countByEnumeratingWithState:objects:count:`; the game
+  fast-enumerates the touches set, so the handler bailed out immediately.  Both
+  `NSArray` and `NSSet` now fill `NSFastEnumerationState` with the ABI layout
+  `{state, itemsPtr, mutationsPtr, extra[5]}` (itemsPtr at +4, mutationsPtr at
+  +8, and a stable zero word from `host_enum_mutations()`).
+* the enumeration then succeeds, but the loop body is still skipped because it
+  is gated on a `__DATA` singleton at `0x005dddc8`, which the startup code
+  zeroes at 60 ms and nothing ever fills.  That is the same "engine object not
+  constructed" family as the `CXPlayerManager` crash: the input manager that
+  `touchesBegan` wants to forward to does not exist yet.
+
+So `ZI_AUTO_TAP=<frame>:<x>:<y>` (display coordinates, e.g. `60:610:330` for
+中文) reaches the view but cannot select a language until the engine singleton
+is created.  This is the next blocker on the way into gameplay.
+
 ## What has not been exercised yet
 
-* GLES rendering by the game itself (the software renderer passes its own
-  test suite: lit textured cube, FBO round-trip, PVRTC, blending).
+* Gameplay rendering beyond the language menu (the splash and the menu now
+  render and match the iPad; the software renderer passes its own test suite:
+  lit textured cube, FBO round-trip, PVRTC, blending).
+* Touch selection in the menu - see the missing engine singleton above.
 * OpenAL streaming by the engine.
 * Save files (`Documents/` redirection is implemented in the platform layer).
 * Video cutscenes (MPMoviePlayer is a stub that finishes immediately).
@@ -355,64 +508,6 @@ Secondary items observed on the path:
 
 | Artifact | Size | Validation |
 |---|---|---|
-| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 619 603 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
+| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 776 834 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
 | `build_nx/smoke.nro` | 246 867 B | platform smoke test |
 | `build_host_dev/zombie.exe` | — | boots the guest as described above |
-
-## 交接状态（round 19-20）
-
-### 已达成
-- 解释器：逐指令差分 0 偏差；本轮共修复 10+ 处语义 bug（MOVW 解码、I-bit 极性、SMULL 符号、
-  vmov dN 家族、寄存器移位 0、Thumb 32 位判定、BLX 模式、ThumbExpandImm、互跳返回、
-  PC 操作数对齐、Thumb-2 修改立即数）。
-- 资源包：确认为"头部混淆的 ZIP"，deflate 解压正常（差分 0 偏差验证）。
-- 启动链：过场（影片跳过）→ 片头 → 资源加载 → 帧循环稳定，无崩溃。
-- 显示：1024×768 横屏，能渲染出非黑内容（63% 像素非黑、7,198 色）。
-
-### 复现命令（主机侧）
-```powershell
-$env:ZI_FAST_TIME="1"; $env:ZI_PATCH_CX="1"; $env:ZI_FIX_PROJ="1"
-$env:ZI_FRAMES="400"; $env:IOSRT_DUMP_FRAMES="1"
-.\build_host_dev\zombie.exe
-# 帧在 work/hostdata/frames/*.ppm
-```
-
-### 唯一剩余渲染问题：压缩纹理解码
-- 游戏上传 ETC1(0x8C00) 与 PVRTC 4bpp/2bpp(0x8C02/0x8C03)；
-- 原始数据已验证正确：`ZI_DUMP_TEXRAW=<dir>` 转储后用
-  `python tools/tex_payload_check.py <bin>` 输出 "coherent artwork"；
-- 但 `swgl_texture.c` 的解码器把它们解成噪声（`ZI_DUMP_TEX=<dir>` 可复现）；
-- 下一步：替换 ETC1/PVRTC 解码器（参考 PVRTDecompress），用上述两个工具做回归。
-
-### 次要剩余项
-- 投影矩阵仍为临时替换（`ZI_FIX_PROJ` / `ZI_SKIP_NAN_PROJ`），根因是视锥体参数退化；
-- 音频、输入映射、存档尚未验证。
-
-### 诊断开关一览
-`ZI_FRAMES` `ZI_FAST_TIME` `ZI_PATCH_CX` `ZI_FIX_PROJ` `ZI_SKIP_NAN_PROJ`
-`ZI_TRACE_GL` `ZI_TRACE_TEX` `ZI_TRACE_FS` `ZI_TRACE_NOTIFY` `ZI_TRACE_CMP`
-`ZI_DUMP_TEX` `ZI_DUMP_TEXRAW` `ZI_DUMP_MEM` `ZI_STEP_TRACE` `ZI_WATCH_PC`
-`ZI_WATCH_WRITE` `ZI_WATCH_VAL` `ZI_PC_SAMPLE` `ZI_NAN_WATCH` `ZI_NO_FREE`
-
-## PVRTC 解码排查记录（round 23-25）
-
-已排除的原因，避免下一轮重复尝试：
-
-1. **数据来源**：`ZI_DUMP_TEXRAW` 转储的原始块与 guest 内存一致，`tex_payload_check.py`
-   判定 "coherent artwork"（块间色差 5.3 / 6.4，0-31 标度）→ payload 正确。
-2. **块端序**：把小端读取改成大端后仍是噪声（691,668 色），已回滚 → 端序不是原因。
-3. **色块字段位置**：按小端读取 offset+4 起的两个 u16 作为色 A / 色 B，
-   离线统计显示块间颜色平滑 → 色字段的读取位置与端序**是对的**。
-4. **ETC1 无关**：转储代码只覆盖 PVRTC 分支；ETC1 此前未实现（本轮已补），
-   启动画面用的是 PVRTC，所以 ETC1 修复不影响该画面。
-
-因此剩下的可疑点集中在：
-
-- 5:5:5 色字段的**通道顺序**（RGB / BGR）与 bit15 的含义（alpha 还是忽略）；
-- 每像素 2 位调制值的**索引顺序**（行优先/列优先、MSB/LSB 优先）；
-- 块间颜色插值：真实 PVRTC 每个像素只混两块颜色（由调制模式位决定），
-  当前实现做了四邻域双线性 —— 这会产生明显偏差但不应产生噪声；
-- 调制模式表（block mode bit）未实现。
-
-建议的落地方案：引入 PVRTDecompress 的 PVRTC 部分（或等价的参考实现），
-用 `ZI_DUMP_TEX` 转储 + 颜色数指标（真实贴图通常几千色，噪声十几万色）做回归。
