@@ -393,3 +393,26 @@ $env:ZI_FRAMES="400"; $env:IOSRT_DUMP_FRAMES="1"
 `ZI_TRACE_GL` `ZI_TRACE_TEX` `ZI_TRACE_FS` `ZI_TRACE_NOTIFY` `ZI_TRACE_CMP`
 `ZI_DUMP_TEX` `ZI_DUMP_TEXRAW` `ZI_DUMP_MEM` `ZI_STEP_TRACE` `ZI_WATCH_PC`
 `ZI_WATCH_WRITE` `ZI_WATCH_VAL` `ZI_PC_SAMPLE` `ZI_NAN_WATCH` `ZI_NO_FREE`
+
+## PVRTC 解码排查记录（round 23-25）
+
+已排除的原因，避免下一轮重复尝试：
+
+1. **数据来源**：`ZI_DUMP_TEXRAW` 转储的原始块与 guest 内存一致，`tex_payload_check.py`
+   判定 "coherent artwork"（块间色差 5.3 / 6.4，0-31 标度）→ payload 正确。
+2. **块端序**：把小端读取改成大端后仍是噪声（691,668 色），已回滚 → 端序不是原因。
+3. **色块字段位置**：按小端读取 offset+4 起的两个 u16 作为色 A / 色 B，
+   离线统计显示块间颜色平滑 → 色字段的读取位置与端序**是对的**。
+4. **ETC1 无关**：转储代码只覆盖 PVRTC 分支；ETC1 此前未实现（本轮已补），
+   启动画面用的是 PVRTC，所以 ETC1 修复不影响该画面。
+
+因此剩下的可疑点集中在：
+
+- 5:5:5 色字段的**通道顺序**（RGB / BGR）与 bit15 的含义（alpha 还是忽略）；
+- 每像素 2 位调制值的**索引顺序**（行优先/列优先、MSB/LSB 优先）；
+- 块间颜色插值：真实 PVRTC 每个像素只混两块颜色（由调制模式位决定），
+  当前实现做了四邻域双线性 —— 这会产生明显偏差但不应产生噪声；
+- 调制模式表（block mode bit）未实现。
+
+建议的落地方案：引入 PVRTDecompress 的 PVRTC 部分（或等价的参考实现），
+用 `ZI_DUMP_TEX` 转储 + 颜色数指标（真实贴图通常几千色，噪声十几万色）做回归。
