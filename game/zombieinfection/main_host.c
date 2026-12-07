@@ -38,6 +38,15 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
   busy = 1;
   void *base = (void *)GetModuleHandleA(NULL);
   unsigned long long addr = (unsigned long long)ep->ExceptionRecord->ExceptionAddress;
+  {
+    FILE *f = fopen("work/crash.txt", "a");
+    if (f) {
+      fprintf(f, "exception %08lx at %p (module+0x%llx)\n",
+              (unsigned long)ep->ExceptionRecord->ExceptionCode,
+              (void *)(uintptr_t)addr, addr - (unsigned long long)(uintptr_t)base);
+      fclose(f);
+    }
+  }
   fprintf(stderr, "\n[host] exception %08lx at %p (module+0x%llx)\n",
           (unsigned long)ep->ExceptionRecord->ExceptionCode, (void *)(uintptr_t)addr,
           addr - (unsigned long long)(uintptr_t)base);
@@ -63,8 +72,34 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
   fflush(stderr);
   return EXCEPTION_EXECUTE_HANDLER;
 }
+/* msys/Cygwin turns the hardware fault into a POSIX signal, so the Win32
+ * vectored handler never sees it; catch SIGSEGV/SIGABRT as well and report the
+ * faulting address. */
+#include <signal.h>
+static void posix_crash(int sig, siginfo_t *info, void *ctx) {
+  (void)ctx;
+  void *base = (void *)GetModuleHandleA(NULL);
+  unsigned long long addr = (unsigned long long)(uintptr_t)(info ? info->si_addr : 0);
+  /* stderr may be block-buffered when redirected, so write the report straight
+   * to a file with unbuffered I/O. */
+  FILE *f = fopen("work/crash.txt", "a");
+  if (f) {
+    fprintf(f, "signal %d at %p (module+0x%llx)\n", sig, (void *)(uintptr_t)addr,
+            addr - (unsigned long long)(uintptr_t)base);
+    fclose(f);
+  }
+  _exit(128 + sig);
+}
 static void install_crash_handler(void) {
   AddVectoredExceptionHandler(1, crash_handler);
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = posix_crash;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGSEGV, &sa, NULL);
+  sigaction(SIGBUS, &sa, NULL);
+  sigaction(SIGABRT, &sa, NULL);
+  sigaction(SIGFPE, &sa, NULL);
 }
 #else
 static void install_crash_handler(void) {}
@@ -74,7 +109,13 @@ int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
   IosrtConfig cfg;
-  if (getenv("ZI_BACKTRACE")) install_crash_handler();
+  install_crash_handler();
+  if (getenv("ZI_TEST_CRASH")) {
+    /* self-test: verify the handler actually reports */
+    fprintf(stderr, "[host] deliberate null write\n");
+    fflush(stderr);
+    *(volatile int *)(uintptr_t)8 = 1;
+  }
   iosrt_config_defaults(&cfg);
 
   static char app_dir[512], exe_path[1024], data_dir[512];
