@@ -23,10 +23,28 @@ static void env_str(const char *name, char *out, size_t n, const char *def) {
   snprintf(out, n, "%s", (v && *v) ? v : def);
 }
 
+/* ZI_BACKTRACE: report host-side crashes with the faulting address.  Windows
+ * has no execinfo.h here, but a vectored handler still tells us where the
+ * runtime died, which is enough to find the offending routine. */
+#if defined(_WIN32)
+#include <windows.h>
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+  fprintf(stderr, "[host] exception %08lx at %p\n", (unsigned long)ep->ExceptionRecord->ExceptionCode,
+          ep->ExceptionRecord->ExceptionAddress);
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+static void install_crash_handler(void) {
+  SetUnhandledExceptionFilter(crash_filter);
+}
+#else
+static void install_crash_handler(void) {}
+#endif
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
   IosrtConfig cfg;
+  if (getenv("ZI_BACKTRACE")) install_crash_handler();
   iosrt_config_defaults(&cfg);
 
   static char app_dir[512], exe_path[1024], data_dir[512];
@@ -50,6 +68,13 @@ int main(int argc, char **argv) {
   cfg.width = 768;
   cfg.height = 1024;
   cfg.present_rotate = 270;
+  /* Overrides so the same launcher can run the iPhone build (320x480). */
+  const char *wenv = getenv("ZI_WIDTH");
+  const char *henv = getenv("ZI_HEIGHT");
+  const char *renv = getenv("ZI_ROTATE");
+  if (wenv && atoi(wenv) > 0) cfg.width = atoi(wenv);
+  if (henv && atoi(henv) > 0) cfg.height = atoi(henv);
+  if (renv) cfg.present_rotate = atoi(renv);
   cfg.trace_boot = true;
 
   printf("[host] app=%s\n[host] exe=%s\n[host] data=%s\n", cfg.app_dir, cfg.executable, cfg.data_dir);
