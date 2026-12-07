@@ -28,13 +28,43 @@ static void env_str(const char *name, char *out, size_t n, const char *def) {
  * runtime died, which is enough to find the offending routine. */
 #if defined(_WIN32)
 #include <windows.h>
-static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
-  fprintf(stderr, "[host] exception %08lx at %p\n", (unsigned long)ep->ExceptionRecord->ExceptionCode,
-          ep->ExceptionRecord->ExceptionAddress);
+/* WinDbg cannot be launched from this sandbox, so the port installs a vectored
+ * exception handler instead: it catches the first-chance fault, prints the
+ * faulting address and walks the frame-pointer chain.  The addresses are then
+ * resolved with addr2line (the build carries DWARF and keeps frame pointers). */
+static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
+  static int busy;
+  if (busy) return EXCEPTION_CONTINUE_SEARCH;
+  busy = 1;
+  void *base = (void *)GetModuleHandleA(NULL);
+  unsigned long long addr = (unsigned long long)ep->ExceptionRecord->ExceptionAddress;
+  fprintf(stderr, "\n[host] exception %08lx at %p (module+0x%llx)\n",
+          (unsigned long)ep->ExceptionRecord->ExceptionCode, (void *)(uintptr_t)addr,
+          addr - (unsigned long long)(uintptr_t)base);
+  CONTEXT *c = ep->ContextRecord;
+  fprintf(stderr, "[host] rip=%p rsp=%p rbp=%p\n", (void *)(uintptr_t)c->Rip,
+          (void *)(uintptr_t)c->Rsp, (void *)(uintptr_t)c->Rbp);
+  unsigned long long frame = c->Rbp;
+  for (int i = 0; i < 24 && frame; i++) {
+    unsigned long long *fp = (unsigned long long *)(uintptr_t)frame;
+    unsigned long long next = 0, ret = 0;
+    __try {
+      next = fp[0];
+      ret = fp[1];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      break;
+    }
+    if (!ret) break;
+    fprintf(stderr, "[host]   #%d %p (module+0x%llx)\n", i, (void *)(uintptr_t)ret,
+            ret - (unsigned long long)(uintptr_t)base);
+    if (next <= frame) break;
+    frame = next;
+  }
+  fflush(stderr);
   return EXCEPTION_EXECUTE_HANDLER;
 }
 static void install_crash_handler(void) {
-  SetUnhandledExceptionFilter(crash_filter);
+  AddVectoredExceptionHandler(1, crash_handler);
 }
 #else
 static void install_crash_handler(void) {}
