@@ -1941,6 +1941,30 @@ So the plausible cause of "the game stops drawing and never comes back" is the
 physics step failing (the scene graph / culling ends up with no visible nodes),
 not the renderer.
 
+### Round 88: three more Box2D imports implemented
+
+Added to `cxx.c`:
+
+* `b2MulT(const b2XForm&, const b2Vec2&)` - transpose(R) * (v - position), sret
+  convention matching the existing `b2Mul`;
+* `Hash(unsigned, unsigned)` - a proper 32-bit mix instead of the constant 0 the
+  auto-stub returned (34 805 calls were all collapsing into one bucket);
+* `b2PolyAndCircleContact::~` and `b2CircleContact::~` - no-ops.
+
+After the change the exit summary no longer lists `Hash`, `b2MulT` or those
+destructors.  Still unimplemented and heavily called:
+`DistanceGeneric<...>` (9215), `b2Island::Add(b2Body*)` (15461),
+`b2Island::Add(b2Contact*)` (426), `b2Body::GetLinearVelocityFromLocalPoint`
+(852), `b2PolyAndCircleContact::GetManifolds` (59).
+
+The black frame is unchanged by these fixes, so physics is *not* the trigger for
+the world disappearing - but the island/contact stubs still return 0, so the
+simulation itself is not trustworthy yet.
+
+Note: runs are flaky in length (some stop after 2 presents, others reach 500+),
+which makes A/B comparisons noisy; a deterministic run length is worth fixing
+before further rendering work.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
